@@ -3,7 +3,6 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from ticket_forge.clients.jira_client import JiraClient
-from ticket_forge.models.schemas import Ticket
 
 
 class TestJiraClient:

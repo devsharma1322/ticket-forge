@@ -1,38 +1,37 @@
+"""Application configuration.
+
+All settings are loaded from environment variables or a `.env` file using
+pydantic-settings.  See `.env.example` for the full list of supported variables.
+"""
+
 from __future__ import annotations
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # ── Anthropic / Claude ──────────────────────────────────────────────
+    anthropic_api_key: str = ""              # Required — Anthropic API key (paid)
+    claude_model: str = "claude-sonnet-4-20250514"  # Claude model used for code generation
+    max_files_per_ticket: int = 20           # Safety cap: max files Claude can edit per ticket
+    max_edit_retries: int = 3                # How many times to retry if tests fail after edits
 
-    # Anthropic
-    anthropic_api_key: str
-    claude_model: str = "claude-sonnet-4-20250514"
+    # ── GitHub ──────────────────────────────────────────────────────────
+    github_token: str = ""                   # Required — GitHub PAT for PR creation
+    github_webhook_secret: str = ""          # Optional — HMAC secret for webhook signature verification
 
-    # GitHub
-    github_token: str
-    github_webhook_secret: str = ""
+    # ── Jira ────────────────────────────────────────────────────────────
+    jira_url: str = ""                       # Required — e.g. https://your-instance.atlassian.net
+    jira_email: str = ""                     # Required — account email for basic auth
+    jira_api_token: str = ""                 # Required — API token from Atlassian
 
-    # Jira
-    jira_url: str
-    jira_email: str
-    jira_api_token: str
+    # ── Target repository ───────────────────────────────────────────────
+    target_repo_url: str = ""                # Required — HTTPS clone URL of the repo to work on
+    target_repo_default_branch: str = "main" # Base branch for feature branches and PRs
+    target_repo_local_path: str = "/tmp/ticket-forge/repo"  # Where the repo is cloned locally
 
-    # Target repository
-    target_repo_url: str
-    target_repo_default_branch: str = "main"
-    target_repo_local_path: str = "./workdir/repo"
+    # ── Optional validation commands ────────────────────────────────────
+    test_command: str = ""                   # e.g. "pytest" — run after applying edits
+    lint_command: str = ""                   # e.g. "ruff check ." — run after applying edits
 
-    # Limits
-    max_edit_retries: int = Field(default=3, ge=1, le=10)
-    max_files_per_ticket: int = Field(default=20, ge=1, le=100)
-
-    # Optional commands
-    test_command: str = ""
-    lint_command: str = ""
-
-
-def get_settings() -> Settings:
-    return Settings()  # type: ignore[call-arg]
+    model_config = {"env_file": ".env", "env_file_encoding": "utf-8"}

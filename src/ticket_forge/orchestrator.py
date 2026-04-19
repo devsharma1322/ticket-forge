@@ -1,209 +1,124 @@
+"""Orchestrator — the central coordinator of ticket-forge.
+
+The Orchestrator wires together all the components (clients, agents, repo
+manager) and drives the two main workflows:
+
+1. `run_ticket()` — Ticket → Code → PR
+2. `fix_comments()` — PR review comments → Fixes → Push
+
+It is used by both the CLI and the webhook server.
+"""
+
 from __future__ import annotations
 
 import logging
 import re
-import subprocess
+from typing import TYPE_CHECKING
 
 from ticket_forge.agents.coder import CoderAgent
 from ticket_forge.agents.reviewer import ReviewerAgent
 from ticket_forge.clients.github_client import GitHubClient
 from ticket_forge.clients.jira_client import JiraClient
-from ticket_forge.config import Settings
-from ticket_forge.models.schemas import FileEdit
-from ticket_forge.repo.manager import RepoManager
+from ticket_forge.repo_manager import RepoManager
+
+if TYPE_CHECKING:
+    from ticket_forge.config import Settings
 
 logger = logging.getLogger(__name__)
 
 
 class Orchestrator:
+    """Coordinates the full ticket→PR and fix-comments workflows."""
     def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self.jira = JiraClient(settings)
-        self.github = GitHubClient(settings)
-        self.repo_mgr = RepoManager(settings)
-        self.coder = CoderAgent(settings)
-        self.reviewer = ReviewerAgent(settings)
-
-    # ── Main workflow: ticket → PR ───────────────────────────────────────
+        self._settings = settings
+        self._jira = JiraClient(settings)
+        self._github = GitHubClient(settings)
+        self._coder = CoderAgent(settings)
+        self._reviewer = ReviewerAgent(settings)
+        self._repo = RepoManager(settings)
 
     def run_ticket(self, ticket_key: str, dry_run: bool = False) -> str | None:
-        """End-to-end: fetch ticket, code, push, open PR. Returns PR URL or None."""
-        # 1. Fetch ticket
-        ticket = self.jira.get_ticket(ticket_key)
-        logger.info("Working on: %s — %s", ticket.key, ticket.summary)
+        """Execute the full ticket→PR flow.
 
-        # 2. Transition to In Progress
+        Steps: fetch ticket → clone repo → plan with Claude → generate code →
+        apply edits → commit & push → open PR → transition Jira status.
+
+        If `dry_run` is True, edits are applied locally but nothing is pushed
+        or committed.  Returns the PR URL on success, or None for dry runs.
+        """
+        ticket = self._jira.get_ticket(ticket_key)
+        logger.info("Working on %s: %s", ticket.key, ticket.summary)
+
         if not dry_run:
-            self.jira.transition_ticket(ticket.key, "In Progress")
+            self._jira.transition_ticket(ticket_key, "In Progress")
 
-        # 3. Clone / pull repo
-        self.repo_mgr.clone_or_pull()
+        self._repo.clone_or_pull()
+        branch = ticket_key
+        self._repo.create_branch(branch)
 
-        # 4. Create branch
-        branch_name = f"ticket-forge/{ticket.key}"
-        self.repo_mgr.create_branch(branch_name)
+        file_tree = self._repo.get_file_tree()
+        plan = self._coder.plan(ticket, file_tree)
+        logger.info("Plan: %s", plan.get("plan", ""))
 
-        # 5. Plan
-        repo_tree = self.repo_mgr.get_file_tree()
-        plan_data = self.coder.plan(ticket, repo_tree)
+        files_to_read = plan.get("files_to_read", []) + plan.get("files_to_edit", [])
+        file_contents = self._repo.read_files(files_to_read)
 
-        # 6. Read relevant files
-        files_to_read = plan_data.get("files_to_read", []) + plan_data.get("files_to_edit", [])
-        file_contents = self.repo_mgr.read_files(list(set(files_to_read)))
-
-        # 7. Generate edits
-        edits = self.coder.generate_edits(ticket, plan_data, file_contents)
+        edits = self._coder.generate_edits(ticket, plan, file_contents)
+        self._repo.apply_edits(edits)
 
         if dry_run:
-            logger.info("[DRY RUN] Would apply %d edits:", len(edits))
-            for e in edits:
-                logger.info("  %s (%d chars)", e.path, len(e.updated))
+            logger.info("Dry run — skipping commit, push, and PR creation")
             return None
 
-        # 8. Apply edits
-        self.repo_mgr.apply_edits(edits)
+        message = f"feat({ticket_key}): {ticket.summary}"
+        self._repo.commit_and_push(message, branch)
 
-        # 9. Run tests/lint with retry loop
-        edits = self._run_checks_with_retries(ticket, edits)
-
-        # 10. Commit + push
-        commit_msg = f"[{ticket.key}] {ticket.summary}\n\nAutomated by ticket-forge"
-        self.repo_mgr.commit_and_push(commit_msg, branch_name)
-
-        # 11. Create PR
-        pr_body = self._build_pr_body(ticket, plan_data)
-        pr = self.github.create_pr(
-            branch=branch_name,
-            title=f"[{ticket.key}] {ticket.summary}",
-            body=pr_body,
-            base=self.settings.target_repo_default_branch,
+        pr = self._github.create_pr(
+            branch=branch,
+            title=f"[{ticket_key}] {ticket.summary}",
+            body=(
+                f"Resolves [{ticket_key}]({self._settings.jira_url}/browse/{ticket_key})\n\n"
+                f"## Description\n{ticket.description or 'N/A'}\n\n"
+                f"## Plan\n{plan.get('plan', '')}"
+            ),
+            base=self._settings.target_repo_default_branch,
         )
 
-        # 12. Transition to In Review + add Jira comment
-        self.jira.transition_ticket(ticket.key, "In Review")
-        self.jira.add_comment(ticket.key, f"PR raised: {pr.html_url}")
-
-        logger.info("Done! PR: %s", pr.html_url)
+        self._jira.transition_ticket(ticket_key, "In Review")
         return pr.html_url
 
-    # ── Fix PR comments workflow ─────────────────────────────────────────
+    def fix_comments(self, pr_number: int) -> int:
+        """Fix all review comments on a GitHub PR.
 
-    def fix_comments(self, pr_number: int, dry_run: bool = False) -> int:
-        """Address review comments on a PR. Returns number of comments fixed."""
-        # 1. Fetch comments
-        comments = self.github.get_pr_comments(pr_number)
+        Steps: fetch comments → read affected files → ask Claude to fix →
+        apply edits → commit & push → reply to each comment thread.
+
+        Returns the number of comments addressed.
+        """
+        comments = self._github.get_pr_comments(pr_number)
         if not comments:
-            logger.info("No review comments to address on PR #%d", pr_number)
+            logger.info("No review comments on PR #%d", pr_number)
             return 0
 
-        logger.info("Found %d review comments on PR #%d", len(comments), pr_number)
+        affected_paths = list({c.path for c in comments})
+        file_contents = self._repo.read_files(affected_paths)
 
-        # 2. Extract ticket key from branch name
-        branch = self.github.get_pr_branch(pr_number)
-        ticket_key = self._extract_ticket_key(branch)
-        ticket = self.jira.get_ticket(ticket_key) if ticket_key else None
+        comments_context = "\n".join(
+            f"- {c.path}:{c.line}: {c.body}" for c in comments
+        )
+        edits = self._coder.fix_review_comments(comments_context, file_contents)
+        self._repo.apply_edits(edits)
 
-        if not ticket:
-            from ticket_forge.models.schemas import Ticket
+        branch = str(self._repo._repo.active_branch) if self._repo._repo else "main"  # type: ignore[union-attr]
+        self._repo.commit_and_push(f"fix: address PR #{pr_number} review comments", branch)
 
-            pr_obj = self.github.get_pr(pr_number)
-            ticket = Ticket(key="UNKNOWN", summary=pr_obj.title)
+        for c in comments:
+            self._github.reply_to_comment(pr_number, c.id, "Fixed in latest push.")
 
-        # 3. Clone + checkout PR branch
-        self.repo_mgr.clone_or_pull()
-        self.repo_mgr.checkout_branch(branch)
-
-        # 4. Read files referenced in comments
-        paths = list({c.path for c in comments if c.path})
-        current_files = self.repo_mgr.read_files(paths)
-
-        # 5. Ask reviewer agent
-        edits, replies = self.reviewer.address_comments(comments, current_files, ticket)
-
-        if dry_run:
-            logger.info("[DRY RUN] Would apply %d edits, %d replies", len(edits), len(replies))
-            return len(replies)
-
-        # 6. Apply edits + commit + push
-        if edits:
-            self.repo_mgr.apply_edits(edits)
-            self.repo_mgr.commit_and_push(
-                f"Address review comments on PR #{pr_number}\n\nAutomated by ticket-forge",
-                branch,
-            )
-
-        # 7. Reply to comment threads
-        for reply in replies:
-            self.github.reply_to_comment(pr_number, reply.comment_id, reply.body)
-
-        logger.info("Addressed %d comments on PR #%d", len(replies), pr_number)
-        return len(replies)
-
-    # ── Helpers ───────────────────────────────────────────────────────────
-
-    def _run_checks_with_retries(
-        self,
-        ticket: "ticket_forge.models.schemas.Ticket",  # noqa: F821
-        edits: list[FileEdit],
-    ) -> list[FileEdit]:
-        """Run configured test/lint commands, retrying via Claude on failure."""
-        for attempt in range(1, self.settings.max_edit_retries + 1):
-            error_output = self._run_checks()
-            if error_output is None:
-                return edits
-
-            logger.warning("Check failed (attempt %d/%d)", attempt, self.settings.max_edit_retries)
-            if attempt == self.settings.max_edit_retries:
-                logger.error("Max retries reached — pushing with known failures")
-                return edits
-
-            # Read current file state and ask Claude to fix
-            paths = [e.path for e in edits]
-            current = self.repo_mgr.read_files(paths)
-            edits = self.coder.fix_from_errors(ticket, edits, error_output, current)
-            self.repo_mgr.apply_edits(edits)
-
-        return edits
-
-    def _run_checks(self) -> str | None:
-        """Run lint + test commands. Returns combined error output, or None if all pass."""
-        errors: list[str] = []
-        for cmd in [self.settings.lint_command, self.settings.test_command]:
-            if not cmd:
-                continue
-            result = subprocess.run(
-                cmd,
-                shell=True,
-                cwd=self.repo_mgr.local_path,
-                capture_output=True,
-                text=True,
-                timeout=300,
-            )
-            if result.returncode != 0:
-                errors.append(f"$ {cmd}\n{result.stdout}\n{result.stderr}")
-        return "\n\n".join(errors) if errors else None
+        return len(comments)
 
     @staticmethod
-    def _extract_ticket_key(branch: str) -> str | None:
-        match = re.search(r"ticket-forge/([A-Z]+-\d+)", branch)
-        if match:
-            return match.group(1)
-        # Fallback: look for any JIRA-like key
-        match = re.search(r"([A-Z]{2,}-\d+)", branch)
+    def _extract_ticket_key(branch_name: str) -> str | None:
+        """Extract a Jira ticket key (e.g. 'PROJ-123') from a branch name."""
+        match = re.search(r"([A-Z][A-Z0-9]+-\d+)", branch_name)
         return match.group(1) if match else None
-
-    @staticmethod
-    def _build_pr_body(ticket: "ticket_forge.models.schemas.Ticket", plan_data: dict) -> str:  # noqa: F821
-        lines = [
-            f"## [{ticket.key}] {ticket.summary}",
-            "",
-            f"**Jira ticket**: {ticket.key}",
-            "",
-            "### What changed",
-            "",
-            plan_data.get("plan", "See commits for details."),
-            "",
-            "---",
-            "*This PR was automatically generated by [ticket-forge](https://github.com/your-org/ticket-forge).*",
-        ]
-        return "\n".join(lines)

@@ -1,1 +1,1 @@
-"""ticket-forge: Agentic AI for Jira ticket → GitHub PR automation."""
+"""ticket-forge: Agentic AI that fetches Jira tickets, codes with Claude, and raises GitHub PRs."""

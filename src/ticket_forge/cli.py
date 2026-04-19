@@ -1,94 +1,118 @@
+"""CLI entry point for ticket-forge.
+
+Provides four commands:
+- `list-tickets` — Show your assigned Jira tickets in a table
+- `run PROJ-123` — Generate code for a ticket and open a PR
+- `fix-comments 42` — Fix review comments on a GitHub PR
+- `serve` — Start the FastAPI webhook server
+
+Installed as the `ticket-forge` console script via pyproject.toml.
+"""
+
 from __future__ import annotations
 
 import logging
-import sys
 
 import typer
+from rich.console import Console
+from rich.table import Table
 
-from ticket_forge.config import get_settings
+from ticket_forge.config import Settings
+from ticket_forge.orchestrator import Orchestrator
 
-app = typer.Typer(
-    name="ticket-forge",
-    help="Agentic AI: Jira ticket → code → GitHub PR, powered by Claude.",
-    no_args_is_help=True,
-)
-
-
-def _setup_logging(verbose: bool) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        stream=sys.stderr,
-    )
+app = typer.Typer(name="ticket-forge", help="Agentic AI: Jira tickets → code → GitHub PRs")
+console = Console()
+logger = logging.getLogger(__name__)
 
 
-@app.command()
-def run(
-    ticket_key: str = typer.Argument(..., help="Jira ticket key, e.g. PROJ-123"),
-    dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Show plan without pushing"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
-) -> None:
-    """Fetch a Jira ticket, generate code with Claude, and open a PR."""
-    _setup_logging(verbose)
-    settings = get_settings()
-    from ticket_forge.orchestrator import Orchestrator
-
-    orch = Orchestrator(settings)
-    url = orch.run_ticket(ticket_key, dry_run=dry_run)
-    if url:
-        typer.echo(f"PR created: {url}")
-    elif dry_run:
-        typer.echo("Dry run complete — no changes pushed.")
-
-
-@app.command()
-def fix_comments(
-    pr_number: int = typer.Argument(..., help="GitHub PR number"),
-    dry_run: bool = typer.Option(False, "--dry-run", "-n"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
-) -> None:
-    """Address review comments on a PR using Claude."""
-    _setup_logging(verbose)
-    settings = get_settings()
-    from ticket_forge.orchestrator import Orchestrator
-
-    orch = Orchestrator(settings)
-    count = orch.fix_comments(pr_number, dry_run=dry_run)
-    typer.echo(f"Addressed {count} comment(s) on PR #{pr_number}.")
+def _get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]
 
 
 @app.command()
 def list_tickets(
-    assignee: str | None = typer.Option(None, "--assignee", "-a", help="Jira username"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
+    jira_url: str = typer.Option("", "--jira-url", help="Jira instance URL (overrides JIRA_URL)"),
 ) -> None:
-    """List assigned Jira tickets."""
-    _setup_logging(verbose)
-    settings = get_settings()
+    """List your assigned Jira tickets."""
+    settings = _get_settings()
+    if jira_url:
+        settings.jira_url = jira_url
+    if not settings.jira_url:
+        settings.jira_url = typer.prompt("Jira instance URL (e.g. https://your-instance.atlassian.net)")
     from ticket_forge.clients.jira_client import JiraClient
 
-    client = JiraClient(settings)
-    tickets = client.get_assigned_tickets(assignee)
-    if not tickets:
-        typer.echo("No open tickets found.")
-        return
+    jira = JiraClient(settings)
+    tickets = jira.get_assigned_tickets()
+
+    table = Table(title="Assigned Tickets")
+    table.add_column("Key", style="cyan")
+    table.add_column("Summary")
+    table.add_column("Labels", style="green")
+
     for t in tickets:
-        labels = f" [{', '.join(t.labels)}]" if t.labels else ""
-        typer.echo(f"  {t.key:<12} {t.summary}{labels}")
+        table.add_row(t.key, t.summary, ", ".join(t.labels))
+
+    console.print(table)
+
+
+@app.command()
+def run(
+    ticket_key: str = typer.Argument(help="Jira ticket key, e.g. PROJ-123"),
+    repo: str = typer.Option("", "--repo", help="Target repo URL (overrides TARGET_REPO_URL)"),
+    jira_url: str = typer.Option("", "--jira-url", help="Jira instance URL (overrides JIRA_URL)"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show plan without pushing"),
+) -> None:
+    """Generate code for a Jira ticket and open a PR."""
+    settings = _get_settings()
+    if jira_url:
+        settings.jira_url = jira_url
+    if not settings.jira_url:
+        settings.jira_url = typer.prompt("Jira instance URL (e.g. https://your-instance.atlassian.net)")
+    if repo:
+        settings.target_repo_url = repo
+    if not settings.target_repo_url:
+        settings.target_repo_url = typer.prompt("Target repo URL")
+    orch = Orchestrator(settings)
+    result = orch.run_ticket(ticket_key, dry_run=dry_run)
+    if result:
+        console.print(f"[green]PR created:[/green] {result}")
+    else:
+        console.print("[yellow]Dry run complete — no PR created.[/yellow]")
+
+
+@app.command()
+def fix_comments(
+    pr_number: int = typer.Argument(help="GitHub PR number"),
+    repo: str = typer.Option("", "--repo", help="Target repo URL (overrides TARGET_REPO_URL)"),
+    jira_url: str = typer.Option("", "--jira-url", help="Jira instance URL (overrides JIRA_URL)"),
+) -> None:
+    """Fix review comments on a GitHub PR."""
+    settings = _get_settings()
+    if jira_url:
+        settings.jira_url = jira_url
+    if not settings.jira_url:
+        settings.jira_url = typer.prompt("Jira instance URL (e.g. https://your-instance.atlassian.net)")
+    if repo:
+        settings.target_repo_url = repo
+    if not settings.target_repo_url:
+        settings.target_repo_url = typer.prompt("Target repo URL")
+    orch = Orchestrator(settings)
+    count = orch.fix_comments(pr_number)
+    console.print(f"[green]Fixed {count} comment(s).[/green]")
 
 
 @app.command()
 def serve(
-    host: str = typer.Option("0.0.0.0", "--host"),
-    port: int = typer.Option(8000, "--port"),
-    verbose: bool = typer.Option(False, "--verbose", "-v"),
+    host: str = typer.Option("0.0.0.0", help="Host to bind to"),
+    port: int = typer.Option(8000, help="Port to listen on"),
 ) -> None:
-    """Start the webhook server (FastAPI + uvicorn)."""
-    _setup_logging(verbose)
+    """Start the webhook server."""
     import uvicorn
 
-    uvicorn.run("ticket_forge.server.webhooks:fastapi_app", host=host, port=port, reload=False)
+    from ticket_forge.webhooks import create_app
+
+    web_app = create_app(_get_settings())
+    uvicorn.run(web_app, host=host, port=port)
 
 
 if __name__ == "__main__":

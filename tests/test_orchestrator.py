@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import json
 from unittest.mock import MagicMock, patch
 
-from ticket_forge.models.schemas import PRComment, Ticket
+from ticket_forge.models.schemas import Ticket
 from ticket_forge.orchestrator import Orchestrator
 
 
@@ -111,7 +110,7 @@ class TestOrchestrator:
         mock_jira.transition_ticket.assert_any_call("PROJ-1", "In Progress")
         mock_jira.transition_ticket.assert_any_call("PROJ-1", "In Review")
         mock_repo.clone_or_pull.assert_called_once()
-        mock_repo.create_branch.assert_called_once_with("ticket-forge/PROJ-1")
+        mock_repo.create_branch.assert_called_once_with("PROJ-1")
         mock_repo.apply_edits.assert_called_once()
         mock_repo.commit_and_push.assert_called_once()
         mock_github.create_pr.assert_called_once()
