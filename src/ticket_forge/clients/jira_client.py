@@ -53,6 +53,7 @@ class JiraClient:
                 key=issue.key,
                 summary=issue.fields.summary,
                 description=issue.fields.description,
+                acceptance_criteria=getattr(issue.fields, "customfield_10035", None),
                 labels=list(issue.fields.labels),
             )
             for issue in issues

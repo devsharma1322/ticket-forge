@@ -57,6 +57,9 @@ class TestOrchestrator:
             MagicMock(path="src/app.py", updated="# updated app", original=None)
         ]
 
+        mock_reviewer = mock_reviewer_cls.return_value
+        mock_reviewer.validate.return_value = (True, "")
+
         orch = Orchestrator(self.settings)
         result = orch.run_ticket("PROJ-1", dry_run=True)
 
@@ -103,6 +106,9 @@ class TestOrchestrator:
         mock_pr.number = 1
         mock_github.create_pr.return_value = mock_pr
 
+        mock_reviewer = mock_reviewer_cls.return_value
+        mock_reviewer.validate.return_value = (True, "")
+
         orch = Orchestrator(self.settings)
         result = orch.run_ticket("PROJ-1")
 
@@ -110,10 +116,96 @@ class TestOrchestrator:
         mock_jira.transition_ticket.assert_any_call("PROJ-1", "In Progress")
         mock_jira.transition_ticket.assert_any_call("PROJ-1", "In Review")
         mock_repo.clone_or_pull.assert_called_once()
-        mock_repo.create_branch.assert_called_once_with("PROJ-1")
+        mock_repo.create_branch.assert_called_once_with("ticket-forge/PROJ-1")
         mock_repo.apply_edits.assert_called_once()
         mock_repo.commit_and_push.assert_called_once()
         mock_github.create_pr.assert_called_once()
+        assert mock_github.create_pr.call_args.kwargs.get("draft") is True
+
+    @patch("ticket_forge.orchestrator.RepoManager")
+    @patch("ticket_forge.orchestrator.GitHubClient")
+    @patch("ticket_forge.orchestrator.JiraClient")
+    @patch("ticket_forge.orchestrator.CoderAgent")
+    @patch("ticket_forge.orchestrator.ReviewerAgent")
+    def test_run_ticket_draft_unsupported_retries_when_callback_accepts(
+        self,
+        mock_reviewer_cls: MagicMock,
+        mock_coder_cls: MagicMock,
+        mock_jira_cls: MagicMock,
+        mock_github_cls: MagicMock,
+        mock_repo_cls: MagicMock,
+    ) -> None:
+        from ticket_forge.clients.github_client import DraftPRNotSupportedError
+
+        mock_jira = mock_jira_cls.return_value
+        mock_jira.get_ticket.return_value = Ticket(
+            key="PROJ-1", summary="Add feature", description="Add feature"
+        )
+        mock_repo = mock_repo_cls.return_value
+        mock_repo.get_file_tree.return_value = ""
+        mock_repo.read_files.return_value = {}
+        mock_coder = mock_coder_cls.return_value
+        mock_coder.plan.return_value = {"plan": "x", "files_to_edit": ["a.py"]}
+        mock_coder.generate_edits.return_value = [
+            MagicMock(path="a.py", updated="x", original=None)
+        ]
+        mock_reviewer_cls.return_value.validate.return_value = (True, "")
+
+        mock_github = mock_github_cls.return_value
+        regular_pr = MagicMock(html_url="https://github.com/x/y/pull/2", number=2)
+        mock_github.create_pr.side_effect = [
+            DraftPRNotSupportedError("nope"),
+            regular_pr,
+        ]
+
+        orch = Orchestrator(self.settings)
+        result = orch.run_ticket("PROJ-1", on_draft_unsupported=lambda: True)
+
+        assert result == "https://github.com/x/y/pull/2"
+        assert mock_github.create_pr.call_count == 2
+        assert mock_github.create_pr.call_args_list[0].kwargs.get("draft") is True
+        assert mock_github.create_pr.call_args_list[1].kwargs.get("draft") is False
+
+    @patch("ticket_forge.orchestrator.RepoManager")
+    @patch("ticket_forge.orchestrator.GitHubClient")
+    @patch("ticket_forge.orchestrator.JiraClient")
+    @patch("ticket_forge.orchestrator.CoderAgent")
+    @patch("ticket_forge.orchestrator.ReviewerAgent")
+    def test_run_ticket_draft_unsupported_raises_when_callback_declines(
+        self,
+        mock_reviewer_cls: MagicMock,
+        mock_coder_cls: MagicMock,
+        mock_jira_cls: MagicMock,
+        mock_github_cls: MagicMock,
+        mock_repo_cls: MagicMock,
+    ) -> None:
+        import pytest
+
+        from ticket_forge.clients.github_client import DraftPRNotSupportedError
+
+        mock_jira_cls.return_value.get_ticket.return_value = Ticket(
+            key="PROJ-1", summary="x", description="x"
+        )
+        mock_repo_cls.return_value.get_file_tree.return_value = ""
+        mock_repo_cls.return_value.read_files.return_value = {}
+        mock_coder_cls.return_value.plan.return_value = {
+            "plan": "x",
+            "files_to_edit": ["a.py"],
+        }
+        mock_coder_cls.return_value.generate_edits.return_value = [
+            MagicMock(path="a.py", updated="x", original=None)
+        ]
+        mock_reviewer_cls.return_value.validate.return_value = (True, "")
+        mock_github_cls.return_value.create_pr.side_effect = DraftPRNotSupportedError(
+            "nope"
+        )
+
+        orch = Orchestrator(self.settings)
+        with pytest.raises(DraftPRNotSupportedError):
+            orch.run_ticket("PROJ-1", on_draft_unsupported=lambda: False)
+        # Should not have transitioned to "In Review" — only "In Progress".
+        for call in mock_jira_cls.return_value.transition_ticket.call_args_list:
+            assert call.args[1] != "In Review"
 
     @patch("ticket_forge.orchestrator.RepoManager")
     @patch("ticket_forge.orchestrator.GitHubClient")

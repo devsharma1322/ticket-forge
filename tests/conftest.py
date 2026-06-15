@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from anthropic.types import TextBlock
 
 from ticket_forge.config import Settings
 from ticket_forge.models.schemas import Ticket
@@ -40,9 +41,7 @@ def sample_ticket() -> Ticket:
 
 @pytest.fixture()
 def mock_anthropic_response() -> MagicMock:
-    """Create a mock Anthropic API response."""
+    """Create a mock Anthropic API response with a real TextBlock content."""
     mock_response = MagicMock()
-    mock_content = MagicMock()
-    mock_content.text = "mock response"
-    mock_response.content = [mock_content]
+    mock_response.content = [TextBlock(type="text", text="mock response", citations=None)]
     return mock_response

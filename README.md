@@ -237,12 +237,6 @@ docker run --env-file .env ticket-forge run PROJ-123
 docker run --env-file .env -p 8000:8000 ticket-forge
 ```
 
-## License
-
-MIT
-| `TEST_COMMAND` | *(empty)* | e.g. `pytest tests/ -x` |
-| `LINT_COMMAND` | *(empty)* | e.g. `ruff check .` |
-
 ## Development
 
 ```bash

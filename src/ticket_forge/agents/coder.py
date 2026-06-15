@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import anthropic
 
@@ -60,7 +60,7 @@ class CoderAgent:
             max_tokens=4096,
             messages=[{"role": "user", "content": prompt}],
         )
-        raw = self._strip_json_fences(msg.content[0].text)
+        raw = self._strip_json_fences(self._extract_text(msg))
         return json.loads(raw)  # type: ignore[no-any-return]
 
     def generate_edits(
@@ -68,21 +68,31 @@ class CoderAgent:
         ticket: Ticket,
         plan_data: dict[str, Any],
         file_contents: dict[str, str],
+        previous_failure: str | None = None,
     ) -> list[FileEdit]:
         """Ask Claude to write the actual code changes based on the plan.
 
         Sends the plan + relevant file contents as context.  Truncates the
-        result to `max_files_per_ticket` to prevent runaway edits.
+        result to `max_files_per_ticket` to prevent runaway edits.  If
+        `previous_failure` is provided, includes it so Claude can correct
+        the previous attempt.
         """
         file_context = ""
         for path, content in file_contents.items():
             file_context += f"\n--- {path} ---\n{content}\n"
 
+        retry_block = (
+            f"\n\nThe previous attempt failed validation:\n{previous_failure}\n"
+            f"Produce edits that fix this failure."
+            if previous_failure
+            else ""
+        )
+
         prompt = (
             f"You are a senior developer. Implement the following plan.\n\n"
             f"Ticket: {ticket.key} — {ticket.summary}\n"
             f"Plan: {plan_data.get('plan', '')}\n\n"
-            f"Existing files:{file_context}\n\n"
+            f"Existing files:{file_context}{retry_block}\n\n"
             f"Respond with ONLY a JSON array of objects with keys: "
             f"path, original (null for new files), updated (full file content)."
         )
@@ -91,7 +101,7 @@ class CoderAgent:
             max_tokens=8192,
             messages=[{"role": "user", "content": prompt}],
         )
-        raw = self._strip_json_fences(msg.content[0].text)
+        raw = self._strip_json_fences(self._extract_text(msg))
         edits_data = json.loads(raw)
         edits = [FileEdit(**e) for e in edits_data]
 
@@ -129,8 +139,23 @@ class CoderAgent:
             max_tokens=8192,
             messages=[{"role": "user", "content": prompt}],
         )
-        raw = self._strip_json_fences(msg.content[0].text)
+        raw = self._strip_json_fences(self._extract_text(msg))
         return [FileEdit(**e) for e in json.loads(raw)]
+
+    @staticmethod
+    def _extract_text(msg: anthropic.types.Message) -> str:
+        """Return the text of the first text block in a Claude response.
+
+        The Anthropic SDK types ``content`` as a union of many block kinds
+        (thinking, tool-use, code-execution results, …), so reading ``.text``
+        off ``content[0]`` blindly is both a mypy error and a latent crash if
+        the first block isn't text.  Narrow to ``TextBlock`` and fail loudly
+        if the response carries no text at all.
+        """
+        for block in msg.content:
+            if isinstance(block, anthropic.types.TextBlock):
+                return block.text
+        raise ValueError("Claude response contained no text block")
 
     @staticmethod
     def _strip_json_fences(text: str) -> str:
