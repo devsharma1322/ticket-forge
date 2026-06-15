@@ -9,8 +9,8 @@ from ticket_forge.orchestrator import Orchestrator
 class TestOrchestrator:
     def setup_method(self) -> None:
         self.settings = MagicMock()
-        self.settings.anthropic_api_key = "test-key"
-        self.settings.claude_model = "claude-sonnet-4-20250514"
+        self.settings.gemini_api_key = "test-key"
+        self.settings.gemini_model = "gemini-2.5-flash"
         self.settings.github_token = "ghp_test"
         self.settings.github_webhook_secret = ""
         self.settings.jira_url = "https://test.atlassian.net"

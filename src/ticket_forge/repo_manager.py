@@ -74,7 +74,7 @@ class RepoManager:
     def get_file_tree(self, max_depth: int = 4) -> str:
         """Return an indented text representation of the repo's file tree.
 
-        This is sent to Claude as context so it can understand the project
+        This is sent to Gemini as context so it can understand the project
         structure and decide which files to read/edit.
         """
         lines: list[str] = []

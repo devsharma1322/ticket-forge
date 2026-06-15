@@ -3,7 +3,6 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
-from anthropic.types import TextBlock
 
 from ticket_forge.config import Settings
 from ticket_forge.models.schemas import Ticket
@@ -14,7 +13,7 @@ def mock_settings() -> Settings:
     with patch.dict(
         "os.environ",
         {
-            "ANTHROPIC_API_KEY": "test-key",
+            "GEMINI_API_KEY": "test-key",
             "GITHUB_TOKEN": "ghp_test",
             "GITHUB_WEBHOOK_SECRET": "test-secret",
             "JIRA_URL": "https://test.atlassian.net",
@@ -25,7 +24,7 @@ def mock_settings() -> Settings:
             "TARGET_REPO_LOCAL_PATH": "/tmp/ticket-forge-test/repo",
         },
     ):
-        yield Settings()  # type: ignore[call-arg]
+        yield Settings()
 
 
 @pytest.fixture()
@@ -40,8 +39,8 @@ def sample_ticket() -> Ticket:
 
 
 @pytest.fixture()
-def mock_anthropic_response() -> MagicMock:
-    """Create a mock Anthropic API response with a real TextBlock content."""
+def mock_gemini_response() -> MagicMock:
+    """Create a mock Gemini API response whose ``.text`` returns canned text."""
     mock_response = MagicMock()
-    mock_response.content = [TextBlock(type="text", text="mock response", citations=None)]
+    mock_response.text = "mock response"
     return mock_response

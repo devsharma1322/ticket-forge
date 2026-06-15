@@ -10,10 +10,10 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    # ── Anthropic / Claude ──────────────────────────────────────────────
-    anthropic_api_key: str = ""              # Required — Anthropic API key (paid)
-    claude_model: str = "claude-sonnet-4-20250514"  # Claude model used for code generation
-    max_files_per_ticket: int = 20           # Safety cap: max files Claude can edit per ticket
+    # ── Google Gemini ───────────────────────────────────────────────────
+    gemini_api_key: str = ""                 # Required — Google AI Studio API key
+    gemini_model: str = "gemini-2.5-flash"   # Gemini model used for code generation
+    max_files_per_ticket: int = 20           # Safety cap: max files Gemini can edit per ticket
     max_edit_retries: int = 3                # How many times to retry if tests fail after edits
 
     # ── GitHub ──────────────────────────────────────────────────────────

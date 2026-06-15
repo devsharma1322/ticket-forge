@@ -48,7 +48,7 @@ class Orchestrator:
     ) -> str | None:
         """Execute the full ticket→PR flow.
 
-        Steps: fetch ticket → clone repo → plan with Claude → generate code →
+        Steps: fetch ticket → clone repo → plan with Gemini → generate code →
         apply edits → validate (lint/tests, retried up to `max_edit_retries`
         times) → commit & push → open PR → transition Jira status.
 
@@ -128,7 +128,7 @@ class Orchestrator:
         """Fix all review comments on a GitHub PR.
 
         Steps: fetch comments → clone & check out the PR branch → read
-        affected files → ask Claude to fix → apply edits → commit & push →
+        affected files → ask Gemini to fix → apply edits → commit & push →
         reply to each comment thread.
 
         Returns the number of comments addressed.

@@ -1,18 +1,20 @@
 """CoderAgent — the AI brain of ticket-forge.
 
-This agent communicates with the Anthropic Claude API to perform three tasks:
+This agent communicates with the Google Gemini API (via the `google-genai`
+SDK) to perform three tasks:
 
-1. **Planning** — Given a Jira ticket and repo file tree, Claude decides which
+1. **Planning** — Given a Jira ticket and repo file tree, Gemini decides which
    files to read, create, and edit.  Returns a structured JSON plan.
 
-2. **Code generation** — Given the plan and actual file contents, Claude writes
+2. **Code generation** — Given the plan and actual file contents, Gemini writes
    the code changes.  Returns a list of FileEdit objects.
 
 3. **Review-comment fixing** — Given PR review comments and current file
-   contents, Claude generates fixes.  Returns a list of FileEdit objects.
+   contents, Gemini generates fixes.  Returns a list of FileEdit objects.
 
-All Claude responses are expected as pure JSON.  The `_strip_json_fences()`
-helper handles cases where Claude wraps its response in ```json fences.
+All Gemini responses are requested with ``response_mime_type="application/json"``
+so the model returns parseable JSON.  The :py:meth:`_strip_json_fences` helper
+defensively unwraps stray ```json fences should the model still emit them.
 """
 
 from __future__ import annotations
@@ -22,7 +24,8 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-import anthropic
+from google import genai
+from google.genai import types as genai_types
 
 from ticket_forge.models.schemas import FileEdit, Ticket
 
@@ -33,14 +36,15 @@ logger = logging.getLogger(__name__)
 
 
 class CoderAgent:
-    """Talks to Claude to plan, generate code, and fix review comments."""
+    """Talks to Gemini to plan, generate code, and fix review comments."""
+
     def __init__(self, settings: Settings) -> None:
-        self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
-        self._model = settings.claude_model
+        self._client = genai.Client(api_key=settings.gemini_api_key)
+        self._model = settings.gemini_model
         self._max_files = settings.max_files_per_ticket
 
     def plan(self, ticket: Ticket, file_tree: str) -> dict[str, Any]:
-        """Ask Claude to create an implementation plan for the ticket.
+        """Ask Gemini to create an implementation plan for the ticket.
 
         Returns a dict with keys: plan, files_to_read, files_to_create, files_to_edit.
         """
@@ -55,12 +59,15 @@ class CoderAgent:
             f"Respond with ONLY a JSON object with keys: plan, files_to_read, "
             f"files_to_create, files_to_edit."
         )
-        msg = self._client.messages.create(
+        response = self._client.models.generate_content(
             model=self._model,
-            max_tokens=4096,
-            messages=[{"role": "user", "content": prompt}],
+            contents=prompt,
+            config=genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                max_output_tokens=4096,
+            ),
         )
-        raw = self._strip_json_fences(self._extract_text(msg))
+        raw = self._strip_json_fences(self._extract_text(response))
         return json.loads(raw)  # type: ignore[no-any-return]
 
     def generate_edits(
@@ -70,11 +77,11 @@ class CoderAgent:
         file_contents: dict[str, str],
         previous_failure: str | None = None,
     ) -> list[FileEdit]:
-        """Ask Claude to write the actual code changes based on the plan.
+        """Ask Gemini to write the actual code changes based on the plan.
 
         Sends the plan + relevant file contents as context.  Truncates the
         result to `max_files_per_ticket` to prevent runaway edits.  If
-        `previous_failure` is provided, includes it so Claude can correct
+        `previous_failure` is provided, includes it so Gemini can correct
         the previous attempt.
         """
         file_context = ""
@@ -96,18 +103,21 @@ class CoderAgent:
             f"Respond with ONLY a JSON array of objects with keys: "
             f"path, original (null for new files), updated (full file content)."
         )
-        msg = self._client.messages.create(
+        response = self._client.models.generate_content(
             model=self._model,
-            max_tokens=8192,
-            messages=[{"role": "user", "content": prompt}],
+            contents=prompt,
+            config=genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                max_output_tokens=8192,
+            ),
         )
-        raw = self._strip_json_fences(self._extract_text(msg))
+        raw = self._strip_json_fences(self._extract_text(response))
         edits_data = json.loads(raw)
         edits = [FileEdit(**e) for e in edits_data]
 
         if len(edits) > self._max_files:
             logger.warning(
-                "Claude returned %d edits, truncating to %d", len(edits), self._max_files
+                "Gemini returned %d edits, truncating to %d", len(edits), self._max_files
             )
             edits = edits[: self._max_files]
 
@@ -118,7 +128,7 @@ class CoderAgent:
         comments_context: str,
         file_contents: dict[str, str],
     ) -> list[FileEdit]:
-        """Ask Claude to fix PR review comments.
+        """Ask Gemini to fix PR review comments.
 
         Sends the review comments + current file contents.  Returns edits
         that address each comment.
@@ -134,32 +144,40 @@ class CoderAgent:
             f"Respond with ONLY a JSON array of objects with keys: "
             f"path, original (current content or null), updated (fixed content)."
         )
-        msg = self._client.messages.create(
+        response = self._client.models.generate_content(
             model=self._model,
-            max_tokens=8192,
-            messages=[{"role": "user", "content": prompt}],
+            contents=prompt,
+            config=genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                max_output_tokens=8192,
+            ),
         )
-        raw = self._strip_json_fences(self._extract_text(msg))
+        raw = self._strip_json_fences(self._extract_text(response))
         return [FileEdit(**e) for e in json.loads(raw)]
 
     @staticmethod
-    def _extract_text(msg: anthropic.types.Message) -> str:
-        """Return the text of the first text block in a Claude response.
+    def _extract_text(response: genai_types.GenerateContentResponse) -> str:
+        """Return the text content of a Gemini response.
 
-        The Anthropic SDK types ``content`` as a union of many block kinds
-        (thinking, tool-use, code-execution results, …), so reading ``.text``
-        off ``content[0]`` blindly is both a mypy error and a latent crash if
-        the first block isn't text.  Narrow to ``TextBlock`` and fail loudly
-        if the response carries no text at all.
+        The Gemini SDK exposes a convenience ``.text`` accessor that
+        concatenates all text parts of the first candidate.  We prefer it but
+        fall back to walking the candidates/parts structure so a missing text
+        block raises a clear error instead of an opaque ``AttributeError``.
         """
-        for block in msg.content:
-            if isinstance(block, anthropic.types.TextBlock):
-                return block.text
-        raise ValueError("Claude response contained no text block")
+        text = getattr(response, "text", None)
+        if text:
+            return str(text)
+        for candidate in getattr(response, "candidates", None) or []:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                part_text = getattr(part, "text", None)
+                if part_text:
+                    return str(part_text)
+        raise ValueError("Gemini response contained no text content")
 
     @staticmethod
     def _strip_json_fences(text: str) -> str:
-        """Remove ```json ... ``` fences that Claude sometimes wraps around JSON output."""
+        """Remove ```json ... ``` fences that Gemini sometimes wraps around JSON output."""
         text = text.strip()
         text = re.sub(r"^```(?:json)?\s*\n?", "", text)
         text = re.sub(r"\n?```\s*$", "", text)

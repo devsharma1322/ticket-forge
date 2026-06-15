@@ -32,7 +32,7 @@ class ReviewerAgent:
         Runs the configured lint and test commands inside the repo.  When no
         commands are configured, validation passes as long as there is at
         least one edit.  Output from the failing command is returned so the
-        Orchestrator can feed it back to Claude on retry.
+        Orchestrator can feed it back to Gemini on retry.
         """
         if not edits:
             return False, "No edits to validate"

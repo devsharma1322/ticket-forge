@@ -10,7 +10,7 @@ A step-by-step guide to get ticket-forge running locally. For architecture and u
 |---|---|---|
 | Python | 3.11+ | Required — pinned in `pyproject.toml` |
 | `git` | any recent | Must be on `PATH`; used to clone the target repo |
-| Anthropic API key | — | **Paid** — sign up at [console.anthropic.com](https://console.anthropic.com) |
+| Google Gemini API key | — | **Free tier available** via [Google AI Studio](https://aistudio.google.com/apikey) |
 | GitHub account | — | Free; needs a personal access token |
 | Jira Cloud account | — | Free tier (≤10 users) works fine |
 
@@ -47,10 +47,11 @@ You should see four commands: `list-tickets`, `run`, `fix-comments`, `serve`.
 
 ## 4. Collect your credentials
 
-### 4a. Anthropic API key
-1. Go to <https://console.anthropic.com>
-2. Settings → **API Keys** → **Create Key**
-3. Copy the `sk-ant-...` value
+### 4a. Google Gemini API key
+1. Go to <https://aistudio.google.com/apikey>
+2. Sign in with a Google account → **Create API key**
+3. Copy the key (starts with `AIza...`)
+4. The free tier is sufficient for low-volume usage; see [pricing](https://ai.google.dev/pricing) for paid quotas
 
 ### 4b. GitHub personal access token
 1. Go to <https://github.com/settings/tokens>
@@ -79,7 +80,7 @@ Open `.env` and fill in:
 
 ```ini
 # Required
-ANTHROPIC_API_KEY=sk-ant-...
+GEMINI_API_KEY=AIza...
 GITHUB_TOKEN=ghp_...
 JIRA_URL=https://your-org.atlassian.net
 JIRA_EMAIL=you@example.com
@@ -89,7 +90,7 @@ TARGET_REPO_URL=https://github.com/your-org/your-app.git
 # Optional — defaults shown
 TARGET_REPO_DEFAULT_BRANCH=main
 TARGET_REPO_LOCAL_PATH=/tmp/ticket-forge/repo
-CLAUDE_MODEL=claude-sonnet-4-20250514
+GEMINI_MODEL=gemini-2.5-flash
 MAX_EDIT_RETRIES=3
 MAX_FILES_PER_TICKET=20
 
@@ -101,7 +102,7 @@ LINT_COMMAND=ruff check .
 GITHUB_WEBHOOK_SECRET=some-random-string
 ```
 
-> **Tip:** Setting `TEST_COMMAND` and `LINT_COMMAND` is highly recommended — the ReviewerAgent runs them after each edit attempt and feeds failures back to Claude for the next retry (up to `MAX_EDIT_RETRIES`).
+> **Tip:** Setting `TEST_COMMAND` and `LINT_COMMAND` is highly recommended — the ReviewerAgent runs them after each edit attempt and feeds failures back to Gemini for the next retry (up to `MAX_EDIT_RETRIES`).
 
 ---
 
@@ -177,10 +178,11 @@ docker run --env-file .env -p 8000:8000 ticket-forge          # webhook mode
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | `ticket-forge: command not found` | venv not active | `source .venv/bin/activate` |
-| `ANTHROPIC_API_KEY` validation error | `.env` not in repo root, or key missing | Check `cp .env.example .env` ran in the repo root |
+| `GEMINI_API_KEY` validation error | `.env` not in repo root, or key missing | Check `cp .env.example .env` ran in the repo root |
 | `401 Unauthorized` from Jira | Wrong email or token | Email must match the Atlassian account that owns the token |
 | `403` on `git push` | Token lacks `repo` scope, or no push access | Regenerate token with `repo` scope; verify you can push manually |
-| Claude returns non-JSON / parse errors | Model deviated from contract (rare) | Re-run; if persistent, try a different `CLAUDE_MODEL` |
+| Gemini returns non-JSON / parse errors | Model deviated from contract (rare) | Re-run; if persistent, try a different `GEMINI_MODEL` (e.g. `gemini-2.5-pro`) |
+| `RESOURCE_EXHAUSTED` from Gemini | Free-tier per-minute quota hit | Wait a minute and retry, or upgrade to a paid tier |
 | Tests fail after edits (retry exhausted) | Real bug in generated code | Inspect the working tree at `TARGET_REPO_LOCAL_PATH`, then either re-run or fix manually |
 | Webhook returns `401` | `GITHUB_WEBHOOK_SECRET` mismatch | Make sure the secret in GitHub == the secret in `.env` |
 

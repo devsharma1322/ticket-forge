@@ -5,12 +5,12 @@ build-backend = "hatchling.build"
 [project]
 name = "ticket-forge"
 version = "0.1.0"
-description = "Agentic AI that fetches Jira tickets, codes solutions with Claude, and raises GitHub PRs"
+description = "Agentic AI that fetches Jira tickets, codes solutions with Gemini, and raises GitHub PRs"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
-    "anthropic>=0.39,<1",
+    "google-genai>=0.3,<2",
     "jira>=3.8,<4",
     "PyGithub>=2.3,<3",
     "gitpython>=3.1,<4",
