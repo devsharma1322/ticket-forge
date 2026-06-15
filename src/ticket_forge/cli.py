@@ -17,6 +17,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from ticket_forge.clients.github_client import DraftPRNotSupportedError
 from ticket_forge.config import Settings
 from ticket_forge.orchestrator import Orchestrator
 
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 def _get_settings() -> Settings:
-    return Settings()  # type: ignore[call-arg]
+    return Settings()
 
 
 @app.command()
@@ -73,7 +74,29 @@ def run(
     if not settings.target_repo_url:
         settings.target_repo_url = typer.prompt("Target repo URL")
     orch = Orchestrator(settings)
-    result = orch.run_ticket(ticket_key, dry_run=dry_run)
+
+    def _prompt_draft_fallback() -> bool:
+        console.print(
+            "[yellow]Cannot open a draft PR on this repository.[/yellow] "
+            "GitHub rejected the request — draft PRs require a plan that "
+            "supports them (free public repos do; private repos need Team/Enterprise)."
+        )
+        return typer.confirm(
+            "Open as a regular (non-draft) PR instead? "
+            "[no = leave the branch pushed and skip PR creation]",
+            default=True,
+        )
+
+    try:
+        result = orch.run_ticket(
+            ticket_key, dry_run=dry_run, on_draft_unsupported=_prompt_draft_fallback
+        )
+    except DraftPRNotSupportedError:
+        console.print(
+            "[yellow]Skipped PR creation.[/yellow] The branch has been pushed; "
+            "open a PR manually when ready."
+        )
+        return
     if result:
         console.print(f"[green]PR created:[/green] {result}")
     else:

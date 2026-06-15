@@ -71,7 +71,9 @@ def create_app(settings: Settings) -> FastAPI:
             from ticket_forge.orchestrator import Orchestrator
 
             orch = Orchestrator(settings)
-            result = orch.run_ticket(issue_key)
+            # Webhooks are non-interactive: auto-fall back to a regular PR
+            # if drafts are unsupported on the target repo.
+            result = orch.run_ticket(issue_key, on_draft_unsupported=lambda: True)
             return {"status": "ok", "pr_url": result or ""}
 
         return {"status": "ignored"}

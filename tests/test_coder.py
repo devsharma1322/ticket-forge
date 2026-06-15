@@ -3,8 +3,21 @@ from __future__ import annotations
 import json
 from unittest.mock import MagicMock, patch
 
+from anthropic.types import TextBlock
+
 from ticket_forge.agents.coder import CoderAgent
 from ticket_forge.models.schemas import Ticket
+
+
+def _text_response(text: str) -> MagicMock:
+    """Build a mock Claude response whose content is a real TextBlock.
+
+    Using an actual TextBlock (not a bare MagicMock) keeps the mock faithful
+    to the SDK's response shape, so CoderAgent._extract_text narrows correctly.
+    """
+    mock_msg = MagicMock()
+    mock_msg.content = [TextBlock(type="text", text=text, citations=None)]
+    return mock_msg
 
 
 class TestCoderAgent:
@@ -27,9 +40,7 @@ class TestCoderAgent:
 
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client
-        mock_msg = MagicMock()
-        mock_msg.content = [MagicMock(text=plan_response)]
-        mock_client.messages.create.return_value = mock_msg
+        mock_client.messages.create.return_value = _text_response(plan_response)
 
         agent = CoderAgent(self.settings)
         ticket = Ticket(key="PROJ-1", summary="Add login", description="Add login endpoint")
@@ -54,9 +65,7 @@ class TestCoderAgent:
 
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client
-        mock_msg = MagicMock()
-        mock_msg.content = [MagicMock(text=edits_response)]
-        mock_client.messages.create.return_value = mock_msg
+        mock_client.messages.create.return_value = _text_response(edits_response)
 
         agent = CoderAgent(self.settings)
         ticket = Ticket(key="PROJ-1", summary="Add login", description="Add login endpoint")
@@ -81,9 +90,7 @@ class TestCoderAgent:
 
         mock_client = MagicMock()
         mock_anthropic_cls.return_value = mock_client
-        mock_msg = MagicMock()
-        mock_msg.content = [MagicMock(text=edits_response)]
-        mock_client.messages.create.return_value = mock_msg
+        mock_client.messages.create.return_value = _text_response(edits_response)
 
         agent = CoderAgent(self.settings)
         ticket = Ticket(key="PROJ-1", summary="Test", description="Test")

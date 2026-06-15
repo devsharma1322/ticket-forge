@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from ticket_forge.agents.coder import CoderAgent
 from ticket_forge.agents.reviewer import ReviewerAgent
-from ticket_forge.clients.github_client import GitHubClient
+from ticket_forge.clients.github_client import DraftPRNotSupportedError, GitHubClient
 from ticket_forge.clients.jira_client import JiraClient
 from ticket_forge.repo_manager import RepoManager
 
@@ -36,15 +37,29 @@ class Orchestrator:
         self._coder = CoderAgent(settings)
         self._reviewer = ReviewerAgent(settings)
         self._repo = RepoManager(settings)
+        self._max_retries = settings.max_edit_retries
 
-    def run_ticket(self, ticket_key: str, dry_run: bool = False) -> str | None:
+    def run_ticket(
+        self,
+        ticket_key: str,
+        dry_run: bool = False,
+        draft: bool = True,
+        on_draft_unsupported: Callable[[], bool] | None = None,
+    ) -> str | None:
         """Execute the full ticket→PR flow.
 
         Steps: fetch ticket → clone repo → plan with Claude → generate code →
-        apply edits → commit & push → open PR → transition Jira status.
+        apply edits → validate (lint/tests, retried up to `max_edit_retries`
+        times) → commit & push → open PR → transition Jira status.
 
         If `dry_run` is True, edits are applied locally but nothing is pushed
         or committed.  Returns the PR URL on success, or None for dry runs.
+
+        When `draft` is True (default) the PR is opened in draft state. If the
+        target repository rejects draft PRs, `on_draft_unsupported` is invoked
+        — it should return True to retry as a regular PR, or False to leave
+        the branch pushed but skip PR creation. If the callback is not
+        provided, `DraftPRNotSupportedError` is re-raised.
         """
         ticket = self._jira.get_ticket(ticket_key)
         logger.info("Working on %s: %s", ticket.key, ticket.summary)
@@ -53,7 +68,7 @@ class Orchestrator:
             self._jira.transition_ticket(ticket_key, "In Progress")
 
         self._repo.clone_or_pull()
-        branch = ticket_key
+        branch = f"ticket-forge/{ticket_key}"
         self._repo.create_branch(branch)
 
         file_tree = self._repo.get_file_tree()
@@ -63,8 +78,22 @@ class Orchestrator:
         files_to_read = plan.get("files_to_read", []) + plan.get("files_to_edit", [])
         file_contents = self._repo.read_files(files_to_read)
 
-        edits = self._coder.generate_edits(ticket, plan, file_contents)
-        self._repo.apply_edits(edits)
+        previous_failure: str | None = None
+        for attempt in range(1, self._max_retries + 1):
+            edits = self._coder.generate_edits(
+                ticket, plan, file_contents, previous_failure=previous_failure
+            )
+            self._repo.apply_edits(edits)
+            ok, output = self._reviewer.validate(edits, self._repo)
+            if ok:
+                break
+            logger.warning("Validation failed on attempt %d/%d", attempt, self._max_retries)
+            previous_failure = output
+            file_contents = self._repo.read_files(files_to_read)
+        else:
+            raise RuntimeError(
+                f"Edits failed validation after {self._max_retries} attempts: {previous_failure}"
+            )
 
         if dry_run:
             logger.info("Dry run — skipping commit, push, and PR creation")
@@ -73,7 +102,7 @@ class Orchestrator:
         message = f"feat({ticket_key}): {ticket.summary}"
         self._repo.commit_and_push(message, branch)
 
-        pr = self._github.create_pr(
+        pr_kwargs = dict(
             branch=branch,
             title=f"[{ticket_key}] {ticket.summary}",
             body=(
@@ -84,14 +113,23 @@ class Orchestrator:
             base=self._settings.target_repo_default_branch,
         )
 
+        try:
+            pr = self._github.create_pr(**pr_kwargs, draft=draft)
+        except DraftPRNotSupportedError:
+            if on_draft_unsupported is None or not on_draft_unsupported():
+                raise
+            logger.info("Retrying PR as a regular (non-draft) pull request")
+            pr = self._github.create_pr(**pr_kwargs, draft=False)
+
         self._jira.transition_ticket(ticket_key, "In Review")
         return pr.html_url
 
     def fix_comments(self, pr_number: int) -> int:
         """Fix all review comments on a GitHub PR.
 
-        Steps: fetch comments → read affected files → ask Claude to fix →
-        apply edits → commit & push → reply to each comment thread.
+        Steps: fetch comments → clone & check out the PR branch → read
+        affected files → ask Claude to fix → apply edits → commit & push →
+        reply to each comment thread.
 
         Returns the number of comments addressed.
         """
@@ -99,6 +137,10 @@ class Orchestrator:
         if not comments:
             logger.info("No review comments on PR #%d", pr_number)
             return 0
+
+        branch = self._github.get_pr_branch(pr_number)
+        self._repo.clone_or_pull()
+        self._repo.checkout_branch(branch)
 
         affected_paths = list({c.path for c in comments})
         file_contents = self._repo.read_files(affected_paths)
@@ -109,7 +151,6 @@ class Orchestrator:
         edits = self._coder.fix_review_comments(comments_context, file_contents)
         self._repo.apply_edits(edits)
 
-        branch = str(self._repo._repo.active_branch) if self._repo._repo else "main"  # type: ignore[union-attr]
         self._repo.commit_and_push(f"fix: address PR #{pr_number} review comments", branch)
 
         for c in comments:

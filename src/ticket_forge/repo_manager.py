@@ -44,12 +44,32 @@ class RepoManager:
             logger.info("Cloned repo to %s", self.local_path)
 
     def create_branch(self, branch_name: str) -> None:
-        """Create and check out a new branch from the default branch."""
+        """Check out `branch_name`, creating it from the default branch if needed.
+
+        Idempotent: re-running for an existing branch resets it to the latest
+        default branch and checks it out, rather than failing.
+        """
         assert self._repo is not None
         self._repo.heads[self._default_branch].checkout()
-        new_branch = self._repo.create_head(branch_name)
-        new_branch.checkout()
-        logger.info("Created and checked out branch %s", branch_name)
+        if branch_name in [h.name for h in self._repo.heads]:
+            self._repo.heads[branch_name].checkout()
+            logger.info("Checked out existing branch %s", branch_name)
+        else:
+            new_branch = self._repo.create_head(branch_name)
+            new_branch.checkout()
+            logger.info("Created and checked out branch %s", branch_name)
+
+    def checkout_branch(self, branch_name: str) -> None:
+        """Check out an existing branch, fetching from origin if it isn't local yet."""
+        assert self._repo is not None
+        origin = self._repo.remotes.origin
+        origin.fetch()
+        if branch_name in [h.name for h in self._repo.heads]:
+            self._repo.heads[branch_name].checkout()
+        else:
+            remote_ref = f"origin/{branch_name}"
+            self._repo.git.checkout("-b", branch_name, remote_ref)
+        logger.info("Checked out branch %s", branch_name)
 
     def get_file_tree(self, max_depth: int = 4) -> str:
         """Return an indented text representation of the repo's file tree.

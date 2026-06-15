@@ -18,7 +18,8 @@ class Settings(BaseSettings):
 
     # ── GitHub ──────────────────────────────────────────────────────────
     github_token: str = ""                   # Required — GitHub PAT for PR creation
-    github_webhook_secret: str = ""          # Optional — HMAC secret for webhook signature verification
+    # Optional — HMAC secret for webhook signature verification
+    github_webhook_secret: str = ""
 
     # ── Jira ────────────────────────────────────────────────────────────
     jira_url: str = ""                       # Required — e.g. https://your-instance.atlassian.net

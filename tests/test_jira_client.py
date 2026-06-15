@@ -44,12 +44,14 @@ class TestJiraClient:
         issue1.fields.summary = "Task 1"
         issue1.fields.description = "Desc 1"
         issue1.fields.labels = []
+        issue1.fields.customfield_10035 = None
 
         issue2 = MagicMock()
         issue2.key = "PROJ-2"
         issue2.fields.summary = "Task 2"
         issue2.fields.description = "Desc 2"
         issue2.fields.labels = ["urgent"]
+        issue2.fields.customfield_10035 = None
 
         mock_jira.search_issues.return_value = [issue1, issue2]
 
